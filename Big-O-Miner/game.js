@@ -17,15 +17,62 @@ S.forEach((s, i) => {
 });
 
 /* ---------- save ---------- */
-let save = { xp: 0, stars: [], skipTo: 0, unlockAll: false, sound: true };
+/* save.run holds a stage in progress (mined ores, hearts, combo, board layout) so it can be resumed later. */
+const fresh = sound => ({ xp: 0, stars: S.map(() => 0), skipTo: 0, unlockAll: false, sound, run: null });
+let save = fresh(true);
+function clean(got) {
+  const s = fresh(true);
+  if (!got || typeof got !== 'object') return s;
+  s.xp = Math.max(0, Math.round(+got.xp) || 0);
+  s.stars = S.map((_, i) => Math.min(3, Math.max(0, +(got.stars || [])[i] || 0)));
+  s.skipTo = Math.max(0, +got.skipTo || 0);
+  s.unlockAll = !!got.unlockAll;
+  s.sound = got.sound !== false;
+  const r = got.run;
+  if (r && S[r.i] && Array.isArray(r.ores) && r.ores.length === S[r.i].q.length && r.hearts > 0) s.run = r;
+  return s;
+}
 function load(hot) {
   let got = null;
   try { const raw = localStorage.getItem(KEY); if (raw) got = JSON.parse(raw); } catch (e) { got = null; }
   if (!got && hot && hot.save) got = hot.save;
-  if (got && typeof got === 'object') Object.assign(save, got);
-  save.stars = S.map((_, i) => +save.stars[i] || 0);
+  save = clean(got);
 }
 function persist() { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { /* storage unavailable */ } }
+function saveRun() {
+  if (!run || run.over) return;
+  const r = run;
+  save.run = { i: r.i, hearts: r.hearts, max: r.max, streak: r.streak, xp: r.xp, lost: r.lost, replay: r.replay, ores: r.ores.map(o => ({ k: o.k, slot: o.slot, state: o.state })), junk: r.junk };
+  persist();
+}
+function dropRun() { save.run = null; persist(); }
+
+/* save file: download / load, so progress survives clearing the browser or switching browsers */
+function localDate() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
+function downloadSave() {
+  try {
+    const blob = new Blob([JSON.stringify({ game: 'big-o-miner', version: 1, savedOn: new Date().toLocaleString(), save }, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `big-o-miner-save-${localDate()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { dialog('<h2>Download failed</h2><p>This browser blocked the download.</p><div class="acts"><button class="btn gold" data-act="ok">OK</button></div>'); }
+}
+function loadSaveFile(file) {
+  const rd = new FileReader();
+  rd.onload = async () => {
+    let data = null;
+    try { data = JSON.parse(rd.result); } catch (e) { data = null; }
+    if (!data || data.game !== 'big-o-miner' || !data.save) {
+      dialog('<h2>Not a save file</h2><p>That file is not a Big-O Miner save. Pick the .json file you downloaded with "Download save file".</p><div class="acts"><button class="btn gold" data-act="ok">OK</button></div>');
+      return;
+    }
+    const inc = clean(data.save), a = levelOf(save.xp).L, b = levelOf(inc.xp).L;
+    const ok = await confirmBox('Load this save?', `Your current progress (Lv ${a}, ${save.xp} XP) will be replaced by the file's progress (Lv ${b}, ${inc.xp} XP, ${inc.stars.filter(x => x).length} stages cleared${data.savedOn ? ', saved ' + String(data.savedOn).replace(/[<>&]/g, '') : ''}).`, 'Load save');
+    if (ok) { save = inc; save.sound = save.sound !== false; persist(); run = null; renderHome(); }
+  };
+  rd.readAsText(file);
+}
 if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => ({ save }));
 
 /* ---------- levels, ranks, pickaxes ---------- */
@@ -167,15 +214,22 @@ function renderHome() {
     <h3 style="font-family:var(--px);font-weight:500;margin:4px 0">Pickaxes</h3>
     <ul class="picks">${PICKS.map(p => `<li class="${p === pick ? 'on' : p.lv > lv.L ? 'off' : ''}">${pickIcon(p.c)}<span>${p.n}</span><span class="small" style="margin-left:auto">${p.lv > lv.L ? 'Lv ' + p.lv : p.hits + (p.hits > 1 ? ' hits' : ' hit')}</span></li>`).join('')}</ul>
     <div class="row"><button class="btn" id="bHelp">How to play</button><button class="btn" id="bSound">Sound: ${save.sound ? 'on' : 'off'}</button><button class="btn" id="bAll">${save.unlockAll ? 'All unlocked' : 'Unlock all'}</button><button class="btn ghost" id="bReset">Reset</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="bSave">Download save file</button><button class="btn" id="bLoad">Load save file</button><input type="file" id="fLoad" accept=".json,application/json" class="hidden"></div>
+    <p class="small" style="margin:6px 0 0">Progress saves automatically in this browser. Download a save file to back it up or move it to another browser.</p>
     <div class="plan">${shifts.map(s => `<div><b>Shift ${s.sh}</b> · stages ${s.st[0].idx + 1}–${s.st[s.st.length - 1].idx + 1} · ${s.q} ores · about ${s.mins} min<div class="bar" style="margin:6px 0 0"><i style="width:${100 * s.done / s.st.length}%"></i></div></div>`).join('')}</div>`;
   $('mini').innerHTML = `<span>Lv ${lv.L} · <span class="rank">${rankOf(lv.L)}</span> · ${save.xp} XP · ${cleared}/${S.length} cleared</span><a href="#player">Stats and settings</a>`;
   $('bHelp').onclick = help;
   $('bSound').onclick = () => { save.sound = !save.sound; persist(); renderHome(); SFX.coin(); };
   $('bAll').onclick = async () => { if (save.unlockAll) return; if (await confirmBox('Unlock all?', 'Opens every stage at once. Good for cramming one topic. Stars and XP are unchanged.', 'Unlock all')) { save.unlockAll = true; persist(); renderHome(); } };
-  $('bReset').onclick = async () => { if (await confirmBox('Reset progress?', 'This wipes XP, levels, stars, skips and Unlock all. Your sound setting is kept.', 'Reset')) { save = { xp: 0, stars: S.map(() => 0), skipTo: 0, unlockAll: false, sound: save.sound }; persist(); renderHome(); } };
+  $('bReset').onclick = async () => { if (await confirmBox('Reset progress?', 'This wipes XP, levels, stars, skips, Unlock all and any stage in progress. Your sound setting is kept. Download a save file first if you might want it back.', 'Reset')) { save = fresh(save.sound); persist(); renderHome(); } };
+  $('bSave').onclick = downloadSave;
+  $('bLoad').onclick = () => $('fLoad').click();
+  $('fLoad').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadSaveFile(f); };
 
+  const R = save.run;
+  const resume = R ? `<div class="resume" style="--c:${S[R.i].color}"><span><b>${R.i + 1}. ${S[R.i].name}</b> in progress · ${R.ores.filter(o => o.state === 'mined').length}/${R.ores.length} ores mined · <span class="hearts">${heartStr(R.hearts, R.max)}</span></span><span class="row"><button class="btn ghost" id="bAbandon">Abandon</button><button class="btn gold" id="bResume">Resume</button></span></div>` : '';
   const nextI = S.findIndex((s, i) => unlocked(i) && !save.stars[i]);
-  $('floors').innerHTML = shifts.map(s => `
+  $('floors').innerHTML = resume + shifts.map(s => `
     <div class="shift"><b>Shift ${s.sh}</b><span>${s.done}/${s.st.length} cleared · about ${s.mins} min</span></div>
     ${s.st.map(st => {
       const i = st.idx, un = unlocked(i);
@@ -185,8 +239,14 @@ function renderHome() {
         <span class="meta">${un ? `<span class="stars">${starStr(save.stars[i])}</span>` : 'LOCKED · skip?'}<br>${st.q.length} ores · ~${st.est} min</span>
       </button>`;
     }).join('')}`).join('');
+  if (R) {
+    $('bResume').onclick = resumeStage;
+    $('bAbandon').onclick = async () => { if (await confirmBox('Abandon this stage?', `Your ${S[R.i].name} run ends. XP you earned stays; mined ores reset next time you start it.`, 'Abandon')) { dropRun(); renderHome(); } };
+  }
   $('floors').querySelectorAll('.floor').forEach(b => b.onclick = async () => {
     const i = +b.dataset.i;
+    if (save.run && save.run.i === i) { resumeStage(); return; }
+    if (save.run && !(await confirmBox('Start a different stage?', `You have ${S[save.run.i].name} in progress. Starting ${S[i].name} abandons it (XP you earned stays).`, 'Start new stage'))) return;
     if (!unlocked(i)) {
       if (!(await confirmBox(`Skip ahead to ${S[i].name}?`, 'This unlocks that stage and every stage above it. Skipped stages get no stars until you clear them.', 'Skip ahead'))) return;
       save.skipTo = Math.max(save.skipTo, i); persist();
@@ -204,7 +264,7 @@ function help() {
     <li>Mine every ore to clear: ★★★ with no hearts lost, ★★ with one, ★ with more. Run out of hearts and the process is killed (time limit exceeded); XP you earned stays.</li>
     <li>Typed answers are checked loosely: case, spaces, commas, quotes and Θ( )/O( ) wrappers are ignored. For complexity, n^2, n² and n2 all match; n log n matches nlogn and n lg n.</li>
     <li>XP = base × stage multiplier × combo × retry (×0.5) × replay (×0.5 once a stage has a star). Clear bonus = (40 + 20 × stars) × stage multiplier.</li>
-    <li>Plan: Shift 1 is stages 1–5, Shift 2 is 6–11, Shift 3 is 12–17. Progress saves in this browser after every answer.</li>
+    <li>Plan: Shift 1 is stages 1–5, Shift 2 is 6–11, Shift 3 is 12–17. Progress saves in this browser after every answer, including a stage you are partway through: press Shaft or just close the tab, and Resume picks up where you left off. Use Download save file to back up your progress or move it to another browser.</li>
   </ol><div class="acts"><button class="btn gold" data-act="ok">Got it</button></div>`);
 }
 
@@ -220,10 +280,19 @@ function startStage(i) {
     junk: {}, botSlot: null, over: false
   };
   for (let s = 0; s < COLS * ROWS; s++) if (!run.ores.some(o => o.slot === s)) run.junk[s] = 0;
+  saveRun();
   $('home').classList.add('hidden'); $('stage').classList.remove('hidden');
   window.scrollTo(0, 0);
   renderStage();
   openSheet();
+}
+function resumeStage() {
+  const R = save.run; if (!R) return;
+  run = { i: R.i, st: S[R.i], hearts: R.hearts, max: R.max, streak: R.streak || 0, xp: R.xp || 0, lost: R.lost || 0, replay: !!R.replay,
+    ores: R.ores.map(o => ({ k: o.k, slot: o.slot, state: o.state })), junk: R.junk || {}, botSlot: null, over: false };
+  $('home').classList.add('hidden'); $('stage').classList.remove('hidden');
+  window.scrollTo(0, 0);
+  renderStage();
 }
 function renderHUD() {
   const r = run, mined = r.ores.filter(o => o.state === 'mined').length;
@@ -237,7 +306,7 @@ function renderHUD() {
     <span class="stat" style="color:var(--gold)">+${r.xp} XP</span>
     <button class="btn" id="hSheet">Data sheet</button>
     ${r.st.boss ? '' : '<button class="btn" id="hSkip">Skip stage</button>'}`;
-  $('hShaft').onclick = async () => { if (await confirmBox('Leave this stage?', 'XP you earned stays, but the stage is not cleared and mined ore is lost.', 'Leave')) { run = null; renderHome(); } };
+  $('hShaft').onclick = () => { saveRun(); run = null; renderHome(); };
   $('hSheet').onclick = openSheet;
   if ($('hSkip')) $('hSkip').onclick = async () => { if (await confirmBox('Skip this stage?', 'You move on to the next stage. This one keeps no stars until you clear it.', 'Skip')) skipNext(); };
 }
@@ -299,7 +368,7 @@ function hitChip(s) {
   run.junk[s]++;
   const hits = pickOf(levelOf(save.xp).L).hits;
   particles(s, '#8a7a96', 4);
-  if (run.junk[s] >= hits) { run.junk[s] = -1; SFX.crunch(); particles(s, '#b9aec0', 8); }
+  if (run.junk[s] >= hits) { run.junk[s] = -1; SFX.crunch(); particles(s, '#b9aec0', 8); saveRun(); }
   const c = chipEl(s);
   if (run.junk[s] === -1) { c.className = 'chip empty'; c.removeAttribute('data-h'); } else c.dataset.h = run.junk[s];
 }
@@ -370,10 +439,10 @@ function grade(o, q, ok) {
     let combo = 1, retry = 1;
     if (o.state === 'miss') { retry = 0.5; r.streak = 0; } else { r.streak++; combo = Math.min(3, 1 + 0.25 * (r.streak - 1)); }
     xp = Math.max(1, Math.round(bx * r.st.mult * combo * retry * (r.replay ? 0.5 : 1)));
-    o.state = 'mined'; r.xp += xp; save.xp += xp; persist();
+    o.state = 'mined'; r.xp += xp; save.xp += xp; saveRun();
     SFX.right(); setTimeout(SFX.coin, 250);
   } else {
-    o.state = 'miss'; r.hearts--; r.lost++; r.streak = 0;
+    o.state = 'miss'; r.hearts--; r.lost++; r.streak = 0; saveRun();
     SFX.wrong();
     if (!reduce) { const b = $('boardbox'); b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); }
   }
@@ -400,7 +469,7 @@ async function clearStage() {
   const stars = r.lost === 0 ? 3 : r.lost === 1 ? 2 : 1;
   const bonus = Math.round((40 + 20 * stars) * r.st.mult * (r.replay ? 0.5 : 1));
   const lvBefore = levelOf(save.xp).L;
-  save.xp += bonus; save.stars[r.i] = Math.max(save.stars[r.i], stars); persist();
+  save.xp += bonus; save.stars[r.i] = Math.max(save.stars[r.i], stars); save.run = null; persist();
   SFX.clear();
   const last = r.i === S.length - 1;
   const v = await dialog(`<div class="center"><h2>${r.st.boss ? 'Core cracked!' : 'Stratum cleared!'}</h2><div class="bigstars">${starStr(stars)}</div>
@@ -412,13 +481,14 @@ async function clearStage() {
   if (v === 'next') startStage(r.i + 1); else if (v === 'again') startStage(r.i); else { run = null; renderHome(); }
 }
 async function failStage() {
-  const r = run; r.over = true; SFX.fail();
+  const r = run; r.over = true; dropRun(); SFX.fail();
   const v = await dialog(`<div class="center"><h2 class="tle">TIME LIMIT EXCEEDED</h2><p>Process killed: out of hearts.</p><p class="small">You keep the ${r.xp} XP from this attempt. Missed ores show their answers, so a retry goes faster.</p></div>
     <div class="acts" style="justify-content:center"><button class="btn" data-act="home">Shaft</button>${r.st.boss ? '' : '<button class="btn" data-act="skip">Skip to next stage</button>'}<button class="btn gold" data-act="retry">Retry stage</button></div>`);
   if (v === 'retry') startStage(r.i); else if (v === 'skip') skipNext(); else { run = null; renderHome(); }
 }
 function skipNext() {
   const n = run.i + 1;
+  save.run = null; persist();
   if (n >= S.length) { run = null; renderHome(); return; }
   save.skipTo = Math.max(save.skipTo, n); persist(); startStage(n);
 }
