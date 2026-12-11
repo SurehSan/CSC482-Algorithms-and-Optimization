@@ -17,8 +17,10 @@ S.forEach((s, i) => {
 });
 
 /* ---------- save ---------- */
-/* save.run holds a stage in progress (mined ores, hearts, combo, board layout) so it can be resumed later. */
-const fresh = sound => ({ xp: 0, stars: S.map(() => 0), skipTo: 0, unlockAll: false, sound, run: null });
+/* save.runs holds every stage in progress, keyed by stage index (mined ores, hearts, combo, board layout),
+   so any number of stages can be left partway and resumed later. */
+const fresh = sound => ({ xp: 0, stars: S.map(() => 0), skipTo: 0, unlockAll: false, sound, runs: {} });
+const okRun = r => r && S[r.i] && Array.isArray(r.ores) && r.ores.length === S[r.i].q.length && r.hearts > 0;
 let save = fresh(true);
 function clean(got) {
   const s = fresh(true);
@@ -28,8 +30,8 @@ function clean(got) {
   s.skipTo = Math.max(0, +got.skipTo || 0);
   s.unlockAll = !!got.unlockAll;
   s.sound = got.sound !== false;
-  const r = got.run;
-  if (r && S[r.i] && Array.isArray(r.ores) && r.ores.length === S[r.i].q.length && r.hearts > 0) s.run = r;
+  if (got.runs && typeof got.runs === 'object') for (const r of Object.values(got.runs)) if (okRun(r)) s.runs[r.i] = r;
+  if (okRun(got.run) && !s.runs[got.run.i]) s.runs[got.run.i] = got.run; /* older saves kept a single run */
   return s;
 }
 function load(hot) {
@@ -42,10 +44,10 @@ function persist() { try { localStorage.setItem(KEY, JSON.stringify(save)); } ca
 function saveRun() {
   if (!run || run.over) return;
   const r = run;
-  save.run = { i: r.i, hearts: r.hearts, max: r.max, streak: r.streak, xp: r.xp, lost: r.lost, replay: r.replay, ores: r.ores.map(o => ({ k: o.k, slot: o.slot, state: o.state })), junk: r.junk };
+  save.runs[r.i] = { i: r.i, hearts: r.hearts, max: r.max, streak: r.streak, xp: r.xp, lost: r.lost, replay: r.replay, ores: r.ores.map(o => ({ k: o.k, slot: o.slot, state: o.state })), junk: r.junk };
   persist();
 }
-function dropRun() { save.run = null; persist(); }
+function dropRun(i) { delete save.runs[i]; persist(); }
 
 /* save file: download / load, so progress survives clearing the browser or switching browsers */
 function localDate() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
@@ -226,27 +228,21 @@ function renderHome() {
   $('bLoad').onclick = () => $('fLoad').click();
   $('fLoad').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadSaveFile(f); };
 
-  const R = save.run;
-  const resume = R ? `<div class="resume" style="--c:${S[R.i].color}"><span><b>${R.i + 1}. ${S[R.i].name}</b> in progress · ${R.ores.filter(o => o.state === 'mined').length}/${R.ores.length} ores mined · <span class="hearts">${heartStr(R.hearts, R.max)}</span></span><span class="row"><button class="btn ghost" id="bAbandon">Abandon</button><button class="btn gold" id="bResume">Resume</button></span></div>` : '';
   const nextI = S.findIndex((s, i) => unlocked(i) && !save.stars[i]);
-  $('floors').innerHTML = resume + shifts.map(s => `
+  $('floors').innerHTML = shifts.map(s => `
     <div class="shift"><b>Shift ${s.sh}</b><span>${s.done}/${s.st.length} cleared · about ${s.mins} min</span></div>
     ${s.st.map(st => {
-      const i = st.idx, un = unlocked(i);
-      return `<button class="floor ${un ? '' : 'locked'} ${i === nextI ? 'next' : ''}" style="--c:${st.color}" data-i="${i}">
+      const i = st.idx, un = unlocked(i), R = save.runs[i];
+      const prog = R ? `<br><span class="prog">IN PROGRESS · ${R.ores.filter(o => o.state === 'mined').length}/${R.ores.length} · <span class="hearts">${heartStr(R.hearts, R.max)}</span></span>` : '';
+      return `<button class="floor ${un ? '' : 'locked'} ${i === nextI ? 'next' : ''} ${R ? 'going' : ''}" style="--c:${st.color}" data-i="${i}">
         <span class="cls">${st.cls}</span>
         <span><span class="nm">${i + 1}. ${st.name}${st.boss ? ' (boss)' : ''}</span><br><span class="tp">${st.topic}</span></span>
-        <span class="meta">${un ? `<span class="stars">${starStr(save.stars[i])}</span>` : 'LOCKED · skip?'}<br>${st.q.length} ores · ~${st.est} min</span>
+        <span class="meta">${un ? `<span class="stars">${starStr(save.stars[i])}</span>` : 'LOCKED · skip?'}<br>${st.q.length} ores · ~${st.est} min${prog}</span>
       </button>`;
     }).join('')}`).join('');
-  if (R) {
-    $('bResume').onclick = resumeStage;
-    $('bAbandon').onclick = async () => { if (await confirmBox('Abandon this stage?', `Your ${S[R.i].name} run ends. XP you earned stays; mined ores reset next time you start it.`, 'Abandon')) { dropRun(); renderHome(); } };
-  }
   $('floors').querySelectorAll('.floor').forEach(b => b.onclick = async () => {
     const i = +b.dataset.i;
-    if (save.run && save.run.i === i) { resumeStage(); return; }
-    if (save.run && !(await confirmBox('Start a different stage?', `You have ${S[save.run.i].name} in progress. Starting ${S[i].name} abandons it (XP you earned stays).`, 'Start new stage'))) return;
+    if (save.runs[i]) { resumeStage(i); return; }
     if (!unlocked(i)) {
       if (!(await confirmBox(`Skip ahead to ${S[i].name}?`, 'This unlocks that stage and every stage above it. Skipped stages get no stars until you clear them.', 'Skip ahead'))) return;
       save.skipTo = Math.max(save.skipTo, i); persist();
@@ -264,7 +260,7 @@ function help() {
     <li>Mine every ore to clear: ★★★ with no hearts lost, ★★ with one, ★ with more. Run out of hearts and the process is killed (time limit exceeded); XP you earned stays.</li>
     <li>Typed answers are checked loosely: case, spaces, commas, quotes and Θ( )/O( ) wrappers are ignored. For complexity, n^2, n² and n2 all match; n log n matches nlogn and n lg n.</li>
     <li>XP = base × stage multiplier × combo × retry (×0.5) × replay (×0.5 once a stage has a star). Clear bonus = (40 + 20 × stars) × stage multiplier.</li>
-    <li>Plan: Shift 1 is stages 1–5, Shift 2 is 6–11, Shift 3 is 12–17. Progress saves in this browser after every answer, including a stage you are partway through: press Shaft or just close the tab, and Resume picks up where you left off. Use Download save file to back up your progress or move it to another browser.</li>
+    <li>Plan: Shift 1 is stages 1–5, Shift 2 is 6–11, Shift 3 is 12–17. Progress saves in this browser after every answer, including every stage you are partway through: press Shaft or just close the tab, and clicking that stage again picks up where you left off. You can have several stages in progress at once; Restart in a stage wipes only that stage's board. Use Download save file to back up your progress or move it to another browser.</li>
   </ol><div class="acts"><button class="btn gold" data-act="ok">Got it</button></div>`);
 }
 
@@ -286,8 +282,8 @@ function startStage(i) {
   renderStage();
   openSheet();
 }
-function resumeStage() {
-  const R = save.run; if (!R) return;
+function resumeStage(i) {
+  const R = save.runs[i]; if (!R) return;
   run = { i: R.i, st: S[R.i], hearts: R.hearts, max: R.max, streak: R.streak || 0, xp: R.xp || 0, lost: R.lost || 0, replay: !!R.replay,
     ores: R.ores.map(o => ({ k: o.k, slot: o.slot, state: o.state })), junk: R.junk || {}, botSlot: null, over: false };
   $('home').classList.add('hidden'); $('stage').classList.remove('hidden');
@@ -305,9 +301,11 @@ function renderHUD() {
     <span class="stat">COMBO ×${combo.toFixed(2)}</span>
     <span class="stat" style="color:var(--gold)">+${r.xp} XP</span>
     <button class="btn" id="hSheet">Data sheet</button>
+    <button class="btn" id="hRestart">Restart</button>
     ${r.st.boss ? '' : '<button class="btn" id="hSkip">Skip stage</button>'}`;
   $('hShaft').onclick = () => { saveRun(); run = null; renderHome(); };
   $('hSheet').onclick = openSheet;
+  $('hRestart').onclick = async () => { if (await confirmBox('Restart this stage?', 'Every ore goes back to unmined and your hearts refill. XP you already earned stays.', 'Restart')) { run.over = true; dropRun(run.i); startStage(run.i); } };
   if ($('hSkip')) $('hSkip').onclick = async () => { if (await confirmBox('Skip this stage?', 'You move on to the next stage. This one keeps no stars until you clear it.', 'Skip')) skipNext(); };
 }
 function renderStage() {
@@ -469,7 +467,7 @@ async function clearStage() {
   const stars = r.lost === 0 ? 3 : r.lost === 1 ? 2 : 1;
   const bonus = Math.round((40 + 20 * stars) * r.st.mult * (r.replay ? 0.5 : 1));
   const lvBefore = levelOf(save.xp).L;
-  save.xp += bonus; save.stars[r.i] = Math.max(save.stars[r.i], stars); save.run = null; persist();
+  save.xp += bonus; save.stars[r.i] = Math.max(save.stars[r.i], stars); delete save.runs[r.i]; persist();
   SFX.clear();
   const last = r.i === S.length - 1;
   const v = await dialog(`<div class="center"><h2>${r.st.boss ? 'Core cracked!' : 'Stratum cleared!'}</h2><div class="bigstars">${starStr(stars)}</div>
@@ -478,19 +476,22 @@ async function clearStage() {
     <div class="acts" style="justify-content:center"><button class="btn" data-act="home">Shaft</button><button class="btn" data-act="again">Replay</button>${last ? '' : '<button class="btn gold" data-act="next">Next stage</button>'}</div>`);
   const L = levelOf(save.xp).L;
   if (L > lvBefore) await levelUp(L);
-  if (v === 'next') startStage(r.i + 1); else if (v === 'again') startStage(r.i); else { run = null; renderHome(); }
+  if (v === 'next') { if (save.runs[r.i + 1]) resumeStage(r.i + 1); else startStage(r.i + 1); } else if (v === 'again') startStage(r.i); else { run = null; renderHome(); }
 }
 async function failStage() {
-  const r = run; r.over = true; dropRun(); SFX.fail();
+  const r = run; r.over = true; dropRun(r.i); SFX.fail();
   const v = await dialog(`<div class="center"><h2 class="tle">TIME LIMIT EXCEEDED</h2><p>Process killed: out of hearts.</p><p class="small">You keep the ${r.xp} XP from this attempt. Missed ores show their answers, so a retry goes faster.</p></div>
     <div class="acts" style="justify-content:center"><button class="btn" data-act="home">Shaft</button>${r.st.boss ? '' : '<button class="btn" data-act="skip">Skip to next stage</button>'}<button class="btn gold" data-act="retry">Retry stage</button></div>`);
   if (v === 'retry') startStage(r.i); else if (v === 'skip') skipNext(); else { run = null; renderHome(); }
 }
 function skipNext() {
+  /* the skipped stage keeps its saved progress (if any) so you can come back to it */
   const n = run.i + 1;
-  save.run = null; persist();
+  if (!run.over) saveRun();
+  run.over = true;
   if (n >= S.length) { run = null; renderHome(); return; }
-  save.skipTo = Math.max(save.skipTo, n); persist(); startStage(n);
+  save.skipTo = Math.max(save.skipTo, n); persist();
+  if (save.runs[n]) resumeStage(n); else startStage(n);
 }
 
 /* ---------- replay viewer ---------- */
